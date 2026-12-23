@@ -9,7 +9,8 @@ const settings = {
     port: Number(env.MYSQLPORT || env.DB_PORT || 3306),
     user: env.MYSQLUSER || env.DB_USER,
     password: env.MYSQLPASSWORD || env.DB_PASSWORD,
-    database: env.MYSQLDATABASE || env.DB_NAME
+    database: env.MYSQLDATABASE || env.DB_NAME,
+    allowPublicKeyRetrieval: true
 };
 
 const missing = ['host', 'user', 'password', 'database'].filter(k => !settings[k]);
