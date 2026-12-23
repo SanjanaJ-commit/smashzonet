@@ -1,5 +1,6 @@
 
 // SmashZone Tournament - Express application
+const crypto = require('crypto');
 const express = require('express');
 const bodyParser = require('body-parser');
 const mymodule = require('./mymodule.js');
@@ -10,6 +11,45 @@ const app = express();
 // Read form data submitted by the registration form
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(express.json());
+
+// Stop text typed into the form from being run as HTML or script
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function(c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
+
+// The players list holds emails and phone numbers, so it needs a password
+function requireAdmin(req, res, next) {
+    var expected = process.env.ADMIN_PASSWORD;
+    if (!expected) {
+        return res.status(503).send('Players list is disabled. Set the ADMIN_PASSWORD variable.');
+    }
+    var header = req.headers.authorization || '';
+    var decoded = Buffer.from(header.split(' ')[1] || '', 'base64').toString();
+    var given = decoded.slice(decoded.indexOf(':') + 1);
+    var hash = function(v) { return crypto.createHash('sha256').update(v).digest(); };
+    if (header.startsWith('Basic ') && crypto.timingSafeEqual(hash(given), hash(expected))) {
+        return next();
+    }
+    res.set('WWW-Authenticate', 'Basic realm="SmashZone Admin", charset="UTF-8"');
+    res.status(401).send('Password required.');
+}
+
+// Shown when the database cannot be reached or rejects a query
+function serverError(res, err) {
+    console.error('Database query failed:', err.message);
+    res.status(500).send(page(`<div class="container"><div class="card">
+        <h2>Something went wrong</h2>
+        <p>Please try again in a moment.</p>
+        <div class="links"><a href="/send">BACK</a></div>
+    </div></div>`));
+}
+
+// Railway uses this to check that the website is up
+app.get('/health', function(req, res) {
+    res.send('ok');
+});
 
 // Open the registration page when the root URL is visited
 app.get('/', function(req, res) {
@@ -347,6 +387,14 @@ app.get('/send', function(req, res) {
     res.send(page(content));
 });
 
+// Text fields must be plain strings that fit the database columns
+function tooLongOk(d) {
+    var limits = { playername: 50, city: 50, emailid: 100, institution: 100, gender: 10 };
+    return Object.keys(limits).every(function(key) {
+        return typeof d[key] === 'string' && d[key].length <= limits[key];
+    });
+}
+
 // POST - Insert player details
 app.post('/thank', function(req, res) {
 
@@ -367,7 +415,8 @@ app.post('/thank', function(req, res) {
         !details.institution || !details.phoneno ||
         !details.gender || !Number.isInteger(age) ||
         age < 1 || age > 25 ||
-        !/^[0-9]{10}$/.test(details.phoneno)) {
+        !/^[0-9]{10}$/.test(details.phoneno) ||
+        !tooLongOk(details)) {
 
         return res.status(400).send(
             page(`<div class="container">
@@ -398,7 +447,7 @@ app.post('/thank', function(req, res) {
         ],
         function(err, result) {
 
-            if (err) throw err;
+            if (err) return serverError(res, err);
 
             var content = `
                 <div class="container">
@@ -416,7 +465,7 @@ app.post('/thank', function(req, res) {
 
                         <div class="detail-row">
                             <span>Player Name</span>
-                            <strong>${details.playername}</strong>
+                            <strong>${escapeHtml(details.playername)}</strong>
                         </div>
 
                         <div class="detail-row">
@@ -426,27 +475,27 @@ app.post('/thank', function(req, res) {
 
                         <div class="detail-row">
                             <span>City</span>
-                            <strong>${details.city}</strong>
+                            <strong>${escapeHtml(details.city)}</strong>
                         </div>
 
                         <div class="detail-row">
                             <span>Email ID</span>
-                            <strong>${details.emailid}</strong>
+                            <strong>${escapeHtml(details.emailid)}</strong>
                         </div>
 
                         <div class="detail-row">
                             <span>Institution</span>
-                            <strong>${details.institution}</strong>
+                            <strong>${escapeHtml(details.institution)}</strong>
                         </div>
 
                         <div class="detail-row">
                             <span>Phone Number</span>
-                            <strong>${details.phoneno}</strong>
+                            <strong>${escapeHtml(details.phoneno)}</strong>
                         </div>
 
                         <div class="detail-row">
                             <span>Gender</span>
-                            <strong>${details.gender}</strong>
+                            <strong>${escapeHtml(details.gender)}</strong>
                         </div>
 
                         <div class="links">
@@ -464,11 +513,11 @@ app.post('/thank', function(req, res) {
 });
 
 // GET - Display all players
-app.get('/players', function(req, res) {
+app.get('/players', requireAdmin, function(req, res) {
 
     con.query("SELECT * FROM players", function(err, result) {
 
-        if (err) throw err;
+        if (err) return serverError(res, err);
 
         var output = `
             <div class="container">
@@ -498,13 +547,13 @@ app.get('/players', function(req, res) {
             output += `
                 <tr>
                     <td>${row.playerid}</td>
-                    <td>${row.playername}</td>
+                    <td>${escapeHtml(row.playername)}</td>
                     <td>${row.age}</td>
-                    <td>${row.city}</td>
-                    <td>${row.emailid}</td>
-                    <td>${row.institution}</td>
-                    <td>${row.phoneno}</td>
-                    <td>${row.gender}</td>
+                    <td>${escapeHtml(row.city)}</td>
+                    <td>${escapeHtml(row.emailid)}</td>
+                    <td>${escapeHtml(row.institution)}</td>
+                    <td>${escapeHtml(row.phoneno)}</td>
+                    <td>${escapeHtml(row.gender)}</td>
                 </tr>
             `;
         });
@@ -525,13 +574,15 @@ app.get('/players', function(req, res) {
     });
 });
 
+// Railway chooses the port; 9000 is used on your own computer
+const PORT = process.env.PORT || 9000;
+
 // Start the website only after the database and players table are ready
 ready.then(function() {
-    app.listen(9000, function() {
-        console.log("SmashZone Website running at http://localhost:9000/send");
-        console.log("Players list: http://localhost:9000/players");
+    app.listen(PORT, '0.0.0.0', function() {
+        console.log('SmashZone Website running on port ' + PORT);
     });
 }).catch(function(err) {
-    console.error("Database initialization failed:", err.message);
+    console.error('Database initialization failed:', err.message || err.code);
     process.exit(1);
 });

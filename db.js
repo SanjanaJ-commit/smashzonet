@@ -1,89 +1,57 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 
 const mysql = require('mysql2');
 
-// Read database name from .env
-const dbName = process.env.DB_NAME;
+// Railway supplies the MYSQL* variables; DB_* are used on your own computer.
+const env = process.env;
+const settings = {
+    host: env.MYSQLHOST || env.DB_HOST,
+    port: Number(env.MYSQLPORT || env.DB_PORT || 3306),
+    user: env.MYSQLUSER || env.DB_USER,
+    password: env.MYSQLPASSWORD || env.DB_PASSWORD,
+    database: env.MYSQLDATABASE || env.DB_NAME
+};
 
-// Check that the required environment variables are present
-if (
-    !process.env.DB_HOST ||
-    !process.env.DB_USER ||
-    !process.env.DB_PASSWORD ||
-    !dbName
-) {
+const missing = ['host', 'user', 'password', 'database'].filter(k => !settings[k]);
+if (missing.length) {
     throw new Error(
-        'Missing database settings. Check DB_HOST, DB_USER, DB_PASSWORD and DB_NAME in your .env file.'
+        'Missing database settings: ' + missing.join(', ') +
+        '. On Railway set the MYSQL* variables; locally set DB_* in .env.'
     );
 }
 
-// Create a connection without selecting a database first.
-// This allows the code to create the database if it does not exist.
-const con = mysql.createConnection({
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD
-});
+// A pool reconnects by itself if the database drops an idle connection.
+const con = mysql.createPool({ ...settings, connectionLimit: 5 });
 
-// This promise completes only after the database and players table are ready.
-const ready = new Promise((resolve, reject) => {
-    con.connect(function (err) {
-        if (err) {
-            console.error('MySQL Connection Failed:', err.message);
-            return reject(err);
+const createTableSQL = `
+    CREATE TABLE IF NOT EXISTS players (
+        playerid INT AUTO_INCREMENT PRIMARY KEY,
+        playername VARCHAR(50) NOT NULL,
+        age INT NOT NULL,
+        city VARCHAR(50) NOT NULL,
+        emailid VARCHAR(100) NOT NULL,
+        institution VARCHAR(100) NOT NULL,
+        phoneno VARCHAR(15) NOT NULL,
+        gender VARCHAR(10) NOT NULL
+    )
+`;
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// The database must already exist (Railway creates it for you).
+// Retries because the database may still be starting.
+async function prepare() {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            await con.promise().query(createTableSQL);
+            console.log('Connected to MySQL. Players table is ready.');
+            return;
+        } catch (err) {
+            if (attempt === 10) throw err;
+            console.error(`Database not ready (attempt ${attempt}): ${err.message || err.code}`);
+            await wait(3000);
         }
+    }
+}
 
-        console.log('Connected to MySQL!');
-
-        // Create the database if it does not already exist.
-        const createDatabaseSQL =
-            `CREATE DATABASE IF NOT EXISTS ${mysql.escapeId(dbName)}`;
-
-        con.query(createDatabaseSQL, function (err) {
-            if (err) {
-                console.error('Database creation failed:', err.message);
-                return reject(err);
-            }
-
-            console.log('Database Created/Already Exists!');
-
-            // Select the database for this connection.
-            con.query(`USE ${mysql.escapeId(dbName)}`, function (err) {
-                if (err) {
-                    console.error('Database selection failed:', err.message);
-                    return reject(err);
-                }
-
-                console.log('Database Selected Successfully!');
-
-                // Create the players table if it does not already exist.
-                const createTableSQL = `
-                    CREATE TABLE IF NOT EXISTS players (
-                        playerid INT AUTO_INCREMENT PRIMARY KEY,
-                        playername VARCHAR(50) NOT NULL,
-                        age INT NOT NULL,
-                        city VARCHAR(50) NOT NULL,
-                        emailid VARCHAR(100) NOT NULL,
-                        institution VARCHAR(100) NOT NULL,
-                        phoneno VARCHAR(15) NOT NULL,
-                        gender VARCHAR(10) NOT NULL
-                    )
-                `;
-
-                con.query(createTableSQL, function (err) {
-                    if (err) {
-                        console.error('Players table creation failed:', err.message);
-                        return reject(err);
-                    }
-
-                    console.log('Players Table Created/Already Exists!');
-                    resolve();
-                });
-            });
-        });
-    });
-});
-
-// Export the connection and initialization promise.
-// In server.js, wait for ready before starting the Express server.
-module.exports = { con, ready };
+module.exports = { con, ready: prepare() };
